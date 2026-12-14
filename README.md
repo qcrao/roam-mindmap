@@ -6,7 +6,9 @@ Operate your Roam outline like an XMind mind map. Every topic is a real Roam blo
 
 ![Mind Map demo: open a page as a map, then add topics with Tab and Enter](https://raw.githubusercontent.com/qcrao/roam-mindmap/main/assets/demo.gif)
 
-<sub>▶ [Watch the 53-second video with sound](https://github.com/qcrao/roam-mindmap/raw/main/assets/mindmap-intro.mp4)</sub>
+https://github.com/user-attachments/assets/dc2a33ea-c471-4e81-9363-b4f86066031c
+
+<sub>Video not playing (e.g. inside Roam Depot)? [Watch the 53-second video](https://github.com/qcrao/roam-mindmap/raw/main/assets/mindmap-intro.mp4).</sub>
 
 ![A Roam page shown as a mind map, with tasks, inline code, LaTeX and an image on the map](https://raw.githubusercontent.com/qcrao/roam-mindmap/main/assets/overview.png)
 
