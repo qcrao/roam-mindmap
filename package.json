@@ -1,0 +1,14 @@
+{
+  "name": "roam-mindmap",
+  "version": "0.1.0",
+  "description": "Operate your Roam outline like an XMind mind map: every topic is a real block.",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/extension.js --bundle --format=esm --target=es2020 --outfile=extension.js",
+    "dev": "esbuild src/extension.js --bundle --format=esm --target=es2020 --outfile=extension.js --watch",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}
