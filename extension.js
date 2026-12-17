@@ -127,7 +127,7 @@ var GAP = {
   v: 10
   // 其余兄弟之间的垂直间距
 };
-var visibleChildren = (node, isRoot) => isRoot || node.open ? node.children : [];
+var visibleChildren = (node) => node.open ? node.children : [];
 function assignSides(root, heightOf, prev = /* @__PURE__ */ new Map()) {
   const sides = /* @__PURE__ */ new Map();
   const kids = root.children;
@@ -161,10 +161,15 @@ function assignSides(root, heightOf, prev = /* @__PURE__ */ new Map()) {
 }
 function layout(root, sizeOf, prevSides, gapOverride) {
   const GAP_ = { ...GAP, ...gapOverride || {} };
+  if (!root.open) {
+    const rs2 = sizeOf(root.uid);
+    const positions2 = /* @__PURE__ */ new Map([[root.uid, { x: -rs2.w / 2, y: -rs2.h / 2, w: rs2.w, h: rs2.h, side: 0, depth: 0, branch: -1, parentUid: null }]]);
+    return { positions: positions2, sides: new Map(prevSides) };
+  }
   const heights = /* @__PURE__ */ new Map();
   const subtreeHeight = (node, depth) => {
     const { h } = sizeOf(node.uid);
-    const kids = visibleChildren(node, depth === 0);
+    const kids = visibleChildren(node);
     let total = h;
     if (kids.length) {
       const gap = depth === 0 ? GAP_.v1 : GAP_.v;
@@ -181,7 +186,7 @@ function layout(root, sizeOf, prevSides, gapOverride) {
     const { w, h } = sizeOf(node.uid);
     const x = side > 0 ? anchorX : anchorX - w;
     positions.set(node.uid, { x, y: centerY - h / 2, w, h, side, depth, branch, parentUid });
-    const kids = visibleChildren(node, false);
+    const kids = visibleChildren(node);
     if (!kids.length) return;
     const childX = side > 0 ? x + w + GAP_.h : x - GAP_.h;
     stack(kids, childX, centerY, side, depth + 1, branch, node.uid, GAP_.v);
@@ -1742,6 +1747,7 @@ var SHORTCUT_COLUMNS = [
       ["Drag", "Move topics"],
       [`${K.alt} \u2191 / \u2193`, "Move up / down"],
       [`${K.mod} /`, "Collapse / expand"],
+      [`${K.mod} \u2191 / \u2193`, "Collapse / expand (as in Roam)"],
       [`${K.mod} Z`, "Undo"],
       [`${K.mod} ${K.shift} Z`, "Redo"]
     ]],
@@ -1775,6 +1781,8 @@ var MindMapView = class {
     this.sel = /* @__PURE__ */ new Set([rootUid]);
     this.ledger = new UndoLedger();
     this.peekOpen = /* @__PURE__ */ new Set();
+    this.rootFolded = false;
+    this.peekOpen.add(rootUid);
     this.order = /* @__PURE__ */ new Map();
     this.writing = 0;
     this.ownUntil = 0;
@@ -1987,6 +1995,7 @@ var MindMapView = class {
     if (sig === this.lastSig && !this.forceRelayout) return;
     this.lastSig = sig;
     this.forceRelayout = false;
+    if (tree.isPage) tree.open = !this.rootFolded;
     if (this.peekOpen.size) {
       const peek = (n) => {
         if (this.peekOpen.has(n.uid)) {
@@ -2004,7 +2013,7 @@ var MindMapView = class {
     const visible = [];
     const walk2 = (n, depth) => {
       visible.push(n);
-      if (depth === 0 || n.open) n.children.forEach((c) => walk2(c, depth + 1));
+      if (n.open) n.children.forEach((c) => walk2(c, depth + 1));
     };
     walk2(tree, 0);
     const visibleSet = new Set(visible.map((n) => n.uid));
@@ -2055,7 +2064,7 @@ var MindMapView = class {
         rec.el.classList.add(...cls.split(" "));
         rec.cls = cls;
       }
-      const hidden = d > 0 && !n.open && n.children.length > 0;
+      const hidden = !n.open && n.children.length > 0;
       if (hidden && !rec.foldEl) {
         rec.foldEl = document.createElement("div");
         rec.foldEl.className = "mm-fold";
@@ -2185,7 +2194,7 @@ var MindMapView = class {
         rec.measuring = false;
       }
       if (rec.foldEl) {
-        rec.foldEl.classList.toggle("mm-right", p.side > 0);
+        rec.foldEl.classList.toggle("mm-right", p.side >= 0);
         rec.foldEl.classList.toggle("mm-left", p.side < 0);
       }
       if (p.parentUid) {
@@ -2554,7 +2563,7 @@ var MindMapView = class {
     const e = this.index.get(parentUid);
     if (!e) return;
     const uid = await this.run(async (w) => {
-      if (e.depth > 0 && !e.node.open) await w(() => setOpen(parentUid, true));
+      if (!e.node.open) await this.expand(w, e.node);
       return w(() => createBlock(parentUid, "last"));
     });
     if (uid) await this.afterCreate(uid);
@@ -2596,24 +2605,44 @@ var MindMapView = class {
     const n = gone.size;
     this.toast(`Deleted ${n} topic${n > 1 ? "s" : ""} \xB7 ${MOD}+Z to undo`);
   }
-  async toggleFold(uid) {
+  /** 写一个主题的折叠状态。页面（只会是中心主题）没有 open，只改导图自己的状态，不写 Roam。 */
+  async setFold(w, node, open) {
+    if (node.isPage) {
+      this.rootFolded = !open;
+      this.forceRelayout = true;
+      return;
+    }
+    await w(() => setOpen(node.uid, open));
+  }
+  expand(w, node) {
+    return this.setFold(w, node, true);
+  }
+  /** 折叠/展开。force 不传时切换（⌘/），传 false/true 时只收起/只展开（Roam 原生的 ⌘↑ / ⌘↓）。 */
+  async toggleFold(uid, force) {
     if (this.blocked()) return;
     const e = this.index.get(uid);
-    if (!e || e.depth === 0 || !e.node.children.length) return;
-    if (e.node.peek) {
+    if (!e || !e.node.children.length) return;
+    const many = this.sel.size > 1 && this.sel.has(uid);
+    if (!many && force !== void 0 && e.node.open === force) return;
+    if (e.node.peek && !many) {
       this.peekOpen.delete(uid);
       this.forceRelayout = true;
       return this.refresh();
     }
-    const many = this.sel.size > 1 && this.sel.has(uid);
-    const list = many ? this.targets().filter((u) => this.index.get(u)?.node.children.length) : [uid];
+    let list = [uid];
+    if (many) {
+      list = this.targets();
+      if (this.sel.has(this.rootUid)) list = [this.rootUid, ...list];
+      list = list.filter((u) => this.index.get(u)?.node.children.length);
+    }
     if (this.tooMany(list.length)) return;
-    const open = !e.node.open;
+    const open = force ?? !e.node.open;
     await this.run(async (w) => {
       for (const u of list) {
         const n = this.index.get(u).node;
-        if (n.peek) this.peekOpen.delete(u);
-        else if (n.open !== open) await w(() => setOpen(u, open));
+        if (n.peek) {
+          if (!open) this.peekOpen.delete(u);
+        } else if (n.open !== open) await this.setFold(w, n, open);
       }
     });
     this.forceRelayout = true;
@@ -2709,7 +2738,7 @@ var MindMapView = class {
     if (!trees.length) return this.toast("Nothing to paste");
     if (!this.checkInsert([trees], 1)) return;
     const made = await this.run(async (w) => {
-      if (e.depth > 0 && !e.node.open && !e.node.peek) await w(() => setOpen(parentUid, true));
+      if (!e.node.open && !e.node.peek) await this.expand(w, e.node);
       return this.insertTrees(w, parentUid, "last", trees);
     });
     if (!made?.length) return;
@@ -2851,6 +2880,7 @@ var MindMapView = class {
     if (this.search) this.closeSearch();
     if (this.watchCb) api2().data.removePullWatch(WATCH_PATTERN, this.watchEntity(), this.watchCb);
     this.rootUid = uid;
+    this.rootFolded = false;
     for (const rec of this.els.values()) {
       if (rec.roamRendered) safeUnmount(rec.textEl);
       rec.el.remove();
@@ -2859,6 +2889,7 @@ var MindMapView = class {
     this.sides = /* @__PURE__ */ new Map();
     this.positions = /* @__PURE__ */ new Map();
     this.peekOpen.clear();
+    this.peekOpen.add(uid);
     this.lastSig = null;
     this.selected = uid;
     this.sel = /* @__PURE__ */ new Set([uid]);
@@ -2969,7 +3000,7 @@ var MindMapView = class {
     let e = this.index.get(uid);
     while (e?.parent) {
       const pe = this.index.get(e.parent.uid);
-      if (pe.depth > 0 && !pe.node.open) {
+      if (!pe.node.open) {
         this.peekOpen.add(pe.node.uid);
         changed = true;
       }
@@ -3205,7 +3236,7 @@ var MindMapView = class {
       e.stopImmediatePropagation();
       return;
     }
-    const writeKey = k === "Tab" || k === "Enter" || k === "Delete" || k === "Backspace" || e.altKey && (k === "ArrowUp" || k === "ArrowDown") || mod && (k === "/" || lower === "z" || lower === "y" || lower === "d");
+    const writeKey = k === "Tab" || k === "Enter" || k === "Delete" || k === "Backspace" || e.altKey && (k === "ArrowUp" || k === "ArrowDown") || mod && (k === "/" || k === "ArrowUp" || k === "ArrowDown" || lower === "z" || lower === "y" || lower === "d");
     if (writeKey && (this.busy || this.writing || e.repeat)) {
       stop(e);
       return;
@@ -3230,6 +3261,7 @@ var MindMapView = class {
     } else if (e.altKey && (k === "ArrowUp" || k === "ArrowDown")) this.shift(k === "ArrowUp" ? -1 : 1);
     else if (k.startsWith("Arrow") && !mod && !e.altKey) this.navigate(k.slice(5).toLowerCase());
     else if (mod && k === "/") this.toggleFold(sel);
+    else if (mod && !e.altKey && !e.shiftKey && (k === "ArrowUp" || k === "ArrowDown")) this.toggleFold(sel, k === "ArrowDown");
     else if (mod && (k === "z" || k === "Z")) this.undoRedo(e.shiftKey);
     else if (mod && k === "y") this.undoRedo(true);
     else if (mod && (k === "=" || k === "+")) this.zoomBy(1.2);
@@ -3272,7 +3304,7 @@ var MindMapView = class {
       const want = dir === "right" ? 1 : -1;
       let target = null;
       if (cur.depth === 0) {
-        target = closestByY(entry.node.children.filter((c) => this.sides.get(c.uid) === want).map((c) => c.uid));
+        if (entry.node.open) target = closestByY(entry.node.children.filter((c) => this.sides.get(c.uid) === want).map((c) => c.uid));
       } else if (cur.side === want) {
         if (entry.node.open) target = closestByY(entry.node.children.map((c) => c.uid));
       } else {

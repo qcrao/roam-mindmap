@@ -83,6 +83,7 @@ Press `?` in the map for the full list.
 | ⇧-click / ⌘-click, ⇧-drag background, ⌘A | Multi-select |
 | Alt+↑ / Alt+↓ | Move topic up / down |
 | ⌘/ (Ctrl+/) | Collapse / expand |
+| ⌘↑ / ⌘↓ (Ctrl+↑ / Ctrl+↓) | Collapse / expand, as in the Roam outline |
 | ⌘Z / ⌘⇧Z | Undo / redo (a multi-topic action undoes as one step) |
 | ⌘F | Find |
 | ⌘] / ⌘[ | Focus on topic / back out one level |

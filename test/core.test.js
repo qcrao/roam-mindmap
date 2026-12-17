@@ -32,6 +32,12 @@ test('layout: root centred, branches balanced left/right, children outward', () 
   assert.ok(!positions.has('C1'), 'collapsed children are hidden');
 });
 
+test('layout: a collapsed root shows only itself', () => {
+  const { positions } = layout({ ...tree, open: false }, size, new Map());
+  assert.deepEqual([...positions.keys()], ['R']);
+  assert.equal(positions.get('R').x + positions.get('R').w / 2, 0);
+});
+
 test('layout: siblings do not overlap vertically', () => {
   const { positions } = layout(tree, size, new Map());
   const rows = [...positions.values()].filter((p) => p.depth > 0);

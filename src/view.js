@@ -80,6 +80,7 @@ const SHORTCUT_COLUMNS = [
       ['Drag', 'Move topics'],
       [`${K.alt} ↑ / ↓`, 'Move up / down'],
       [`${K.mod} /`, 'Collapse / expand'],
+      [`${K.mod} ↑ / ↓`, 'Collapse / expand (as in Roam)'],
       [`${K.mod} Z`, 'Undo'],
       [`${K.mod} ${K.shift} Z`, 'Redo'],
     ]],
@@ -118,6 +119,9 @@ export class MindMapView {
     this.sel = new Set([rootUid]); // 多选集合（含主选中 this.selected）
     this.ledger = new UndoLedger();
     this.peekOpen = new Set(); // 只在导图里临时展开（搜索命中被折叠时），不写回 Roam
+    this.rootFolded = false; // 中心主题是页面时的折叠状态：页面在 Roam 里没有 open，只记在导图里
+    // 打开时中心主题若在大纲里是折叠的，先只在导图里展开（和 Roam 放大进一个块一样能看到子块），不写回
+    this.peekOpen.add(rootUid);
     this.order = new Map();
     this.writing = 0;
     this.ownUntil = 0;
@@ -349,6 +353,8 @@ export class MindMapView {
     if (sig === this.lastSig && !this.forceRelayout) return;
     this.lastSig = sig;
     this.forceRelayout = false;
+    // 中心主题是块时和大纲一样读它的 open；是页面时用导图自己记的折叠状态
+    if (tree.isPage) tree.open = !this.rootFolded;
     // 搜索时临时展开的主题：只改导图里的这份树（layout、拖放、导航都读 n.open），不写回 Roam
     if (this.peekOpen.size) {
       const peek = (n) => {
@@ -365,11 +371,11 @@ export class MindMapView {
     this.order = docOrder(tree);
     this.titleEl.textContent = plainText(tree.text) || 'Untitled';
 
-    // 可见节点：根永远展开；其余看 Roam 的 open 状态
+    // 可见节点：看 open 状态（中心主题也一样，收起后只剩它自己）
     const visible = [];
     const walk = (n, depth) => {
       visible.push(n);
-      if (depth === 0 || n.open) n.children.forEach((c) => walk(c, depth + 1));
+      if (n.open) n.children.forEach((c) => walk(c, depth + 1));
     };
     walk(tree, 0);
     const visibleSet = new Set(visible.map((n) => n.uid));
@@ -424,7 +430,7 @@ export class MindMapView {
         rec.el.classList.add(...cls.split(' '));
         rec.cls = cls;
       }
-      const hidden = d > 0 && !n.open && n.children.length > 0;
+      const hidden = !n.open && n.children.length > 0;
       if (hidden && !rec.foldEl) {
         rec.foldEl = document.createElement('div');
         rec.foldEl.className = 'mm-fold';
@@ -555,7 +561,7 @@ export class MindMapView {
         rec.measuring = false;
       }
       if (rec.foldEl) {
-        rec.foldEl.classList.toggle('mm-right', p.side > 0);
+        rec.foldEl.classList.toggle('mm-right', p.side >= 0); // 中心主题（side 0）的折叠数字放右边
         rec.foldEl.classList.toggle('mm-left', p.side < 0);
       }
       if (p.parentUid) {
@@ -967,7 +973,7 @@ export class MindMapView {
     const e = this.index.get(parentUid);
     if (!e) return;
     const uid = await this.run(async (w) => {
-      if (e.depth > 0 && !e.node.open) await w(() => setOpen(parentUid, true));
+      if (!e.node.open) await this.expand(w, e.node);
       return w(() => createBlock(parentUid, 'last'));
     });
     if (uid) await this.afterCreate(uid);
@@ -1015,25 +1021,48 @@ export class MindMapView {
     this.toast(`Deleted ${n} topic${n > 1 ? 's' : ''} · ${MOD}+Z to undo`);
   }
 
-  async toggleFold(uid) {
+  /** 写一个主题的折叠状态。页面（只会是中心主题）没有 open，只改导图自己的状态，不写 Roam。 */
+  async setFold(w, node, open) {
+    if (node.isPage) {
+      this.rootFolded = !open;
+      this.forceRelayout = true;
+      return;
+    }
+    await w(() => setOpen(node.uid, open));
+  }
+
+  expand(w, node) {
+    return this.setFold(w, node, true);
+  }
+
+  /** 折叠/展开。force 不传时切换（⌘/），传 false/true 时只收起/只展开（Roam 原生的 ⌘↑ / ⌘↓）。 */
+  async toggleFold(uid, force) {
     if (this.blocked()) return;
     const e = this.index.get(uid);
-    if (!e || e.depth === 0 || !e.node.children.length) return;
-    if (e.node.peek) {
+    if (!e || !e.node.children.length) return;
+    const many = this.sel.size > 1 && this.sel.has(uid);
+    // 单选且已经是目标状态（peek 时 open 也是 true）：什么都不写
+    if (!many && force !== undefined && e.node.open === force) return;
+    if (e.node.peek && !many) {
       // 搜索时临时展开的：只在导图里收起，不写 Roam
       this.peekOpen.delete(uid);
       this.forceRelayout = true;
       return this.refresh();
     }
-    const many = this.sel.size > 1 && this.sel.has(uid);
-    const list = many ? this.targets().filter((u) => this.index.get(u)?.node.children.length) : [uid];
+    let list = [uid];
+    if (many) {
+      // targets() 会去掉中心主题（它不能被移动/删除），折叠时要把它加回来
+      list = this.targets();
+      if (this.sel.has(this.rootUid)) list = [this.rootUid, ...list];
+      list = list.filter((u) => this.index.get(u)?.node.children.length);
+    }
     if (this.tooMany(list.length)) return;
-    const open = !e.node.open;
+    const open = force ?? !e.node.open;
     await this.run(async (w) => {
       for (const u of list) {
         const n = this.index.get(u).node;
-        if (n.peek) this.peekOpen.delete(u);
-        else if (n.open !== open) await w(() => setOpen(u, open));
+        if (n.peek) { if (!open) this.peekOpen.delete(u); } // 临时展开的：展开时保持，收起时只在导图里收
+        else if (n.open !== open) await this.setFold(w, n, open);
       }
     });
     this.forceRelayout = true;
@@ -1136,7 +1165,7 @@ export class MindMapView {
     if (!trees.length) return this.toast('Nothing to paste');
     if (!this.checkInsert([trees], 1)) return;
     const made = await this.run(async (w) => {
-      if (e.depth > 0 && !e.node.open && !e.node.peek) await w(() => setOpen(parentUid, true));
+      if (!e.node.open && !e.node.peek) await this.expand(w, e.node);
       return this.insertTrees(w, parentUid, 'last', trees);
     });
     if (!made?.length) return;
@@ -1291,6 +1320,7 @@ export class MindMapView {
     if (this.search) this.closeSearch();
     if (this.watchCb) api().data.removePullWatch(WATCH_PATTERN, this.watchEntity(), this.watchCb);
     this.rootUid = uid;
+    this.rootFolded = false;
     for (const rec of this.els.values()) {
       if (rec.roamRendered) safeUnmount(rec.textEl);
       rec.el.remove();
@@ -1299,6 +1329,7 @@ export class MindMapView {
     this.sides = new Map();
     this.positions = new Map();
     this.peekOpen.clear();
+    this.peekOpen.add(uid); // 同构造函数：折叠着的新中心主题先只在导图里展开
     this.lastSig = null;
     this.selected = uid;
     this.sel = new Set([uid]);
@@ -1419,7 +1450,7 @@ export class MindMapView {
     let e = this.index.get(uid);
     while (e?.parent) {
       const pe = this.index.get(e.parent.uid);
-      if (pe.depth > 0 && !pe.node.open) {
+      if (!pe.node.open) {
         this.peekOpen.add(pe.node.uid);
         changed = true;
       }
@@ -1684,7 +1715,7 @@ export class MindMapView {
       return;
     }
     const writeKey = k === 'Tab' || k === 'Enter' || k === 'Delete' || k === 'Backspace' ||
-      (e.altKey && (k === 'ArrowUp' || k === 'ArrowDown')) || (mod && (k === '/' || lower === 'z' || lower === 'y' || lower === 'd'));
+      (e.altKey && (k === 'ArrowUp' || k === 'ArrowDown')) || (mod && (k === '/' || k === 'ArrowUp' || k === 'ArrowDown' || lower === 'z' || lower === 'y' || lower === 'd'));
     if (writeKey && (this.busy || this.writing || e.repeat)) {
       // 上一个操作还没落地：本地索引是旧的，再写可能是空操作，撤销账本就对不上了
       stop(e);
@@ -1712,6 +1743,8 @@ export class MindMapView {
     else if (e.altKey && (k === 'ArrowUp' || k === 'ArrowDown')) this.shift(k === 'ArrowUp' ? -1 : 1);
     else if (k.startsWith('Arrow') && !mod && !e.altKey) this.navigate(k.slice(5).toLowerCase());
     else if (mod && k === '/') this.toggleFold(sel);
+    // Roam 原生的折叠键：⌘↑ 收起、⌘↓ 展开（大纲里的肌肉记忆）
+    else if (mod && !e.altKey && !e.shiftKey && (k === 'ArrowUp' || k === 'ArrowDown')) this.toggleFold(sel, k === 'ArrowDown');
     else if (mod && (k === 'z' || k === 'Z')) this.undoRedo(e.shiftKey);
     else if (mod && k === 'y') this.undoRedo(true);
     else if (mod && (k === '=' || k === '+')) this.zoomBy(1.2);
@@ -1753,7 +1786,7 @@ export class MindMapView {
       const want = dir === 'right' ? 1 : -1;
       let target = null;
       if (cur.depth === 0) {
-        target = closestByY(entry.node.children.filter((c) => this.sides.get(c.uid) === want).map((c) => c.uid));
+        if (entry.node.open) target = closestByY(entry.node.children.filter((c) => this.sides.get(c.uid) === want).map((c) => c.uid));
       } else if (cur.side === want) {
         if (entry.node.open) target = closestByY(entry.node.children.map((c) => c.uid));
       } else {

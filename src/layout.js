@@ -8,7 +8,7 @@ export const GAP = {
   v: 10, // 其余兄弟之间的垂直间距
 };
 
-const visibleChildren = (node, isRoot) => (isRoot || node.open ? node.children : []);
+const visibleChildren = (node) => (node.open ? node.children : []);
 
 /**
  * 给一级子节点分配左右（1 = 右，-1 = 左）。
@@ -56,10 +56,16 @@ export function assignSides(root, heightOf, prev = new Map()) {
  */
 export function layout(root, sizeOf, prevSides, gapOverride) {
   const GAP_ = { ...GAP, ...(gapOverride || {}) };
+  if (!root.open) {
+    // 中心主题收起：只剩它自己；左右分配原样保留，展开后分支还在原来那一侧
+    const rs = sizeOf(root.uid);
+    const positions = new Map([[root.uid, { x: -rs.w / 2, y: -rs.h / 2, w: rs.w, h: rs.h, side: 0, depth: 0, branch: -1, parentUid: null }]]);
+    return { positions, sides: new Map(prevSides) };
+  }
   const heights = new Map();
   const subtreeHeight = (node, depth) => {
     const { h } = sizeOf(node.uid);
-    const kids = visibleChildren(node, depth === 0);
+    const kids = visibleChildren(node);
     let total = h;
     if (kids.length) {
       const gap = depth === 0 ? GAP_.v1 : GAP_.v;
@@ -78,7 +84,7 @@ export function layout(root, sizeOf, prevSides, gapOverride) {
     const { w, h } = sizeOf(node.uid);
     const x = side > 0 ? anchorX : anchorX - w;
     positions.set(node.uid, { x, y: centerY - h / 2, w, h, side, depth, branch, parentUid });
-    const kids = visibleChildren(node, false);
+    const kids = visibleChildren(node);
     if (!kids.length) return;
     const childX = side > 0 ? x + w + GAP_.h : x - GAP_.h;
     stack(kids, childX, centerY, side, depth + 1, branch, node.uid, GAP_.v);
